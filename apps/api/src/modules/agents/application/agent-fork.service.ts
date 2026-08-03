@@ -1,0 +1,96 @@
+import {
+  createEmptyResolutionSummary,
+  createPackageResolutionState,
+  createResolutionReport,
+} from "@mosoo/agent-package";
+import type { Agent } from "@mosoo/contracts/agent";
+import type {
+  AgentPackageImportResult,
+  AgentResolutionIssue,
+  CreateAgentForkInput,
+} from "@mosoo/contracts/agent-manifest";
+
+import type { ApiBindings } from "../../../platform/cloudflare/worker-types";
+import type { AuthenticatedViewer } from "../../auth/application/viewer-auth.service";
+import { ensureAppAgentOwner } from "./agent-access.service";
+import { buildAgentManifest } from "./agent-manifest.service";
+import { toAgentModel } from "./agent-models";
+import { bindDraftAgentMcpServers, createDraftAgent } from "./agent-package-draft.service";
+import { resolveForkMcpServers } from "./agent-package-mcp-resolution.service";
+import { resolvePackageSkills } from "./agent-package-resolution.service";
+import { collectRuntimeCapabilityIssues } from "./agent-runtime-capability-resolution.service";
+import { parseAgentStoredConfig } from "./agent-stored-config.service";
+export async function createAgentFork(
+  bindings: ApiBindings,
+  viewer: AuthenticatedViewer,
+  input: CreateAgentForkInput,
+): Promise<AgentPackageImportResult<Agent>> {
+  const { agent: sourceAgent } = await ensureAppAgentOwner(bindings.DB, viewer.id, {
+    agentId: input.agentId,
+    appId: input.appId,
+  });
+  const forkKind = input.kind ?? sourceAgent.kind;
+  const manifest = await buildAgentManifest(bindings.DB, sourceAgent);
+  const summary = createEmptyResolutionSummary();
+  const issues: AgentResolutionIssue[] = [];
+  const sourceStoredConfig = parseAgentStoredConfig(sourceAgent.configJson);
+
+  issues.push(
+    ...(await collectRuntimeCapabilityIssues({
+      actorAccountId: viewer.id,
+      codePrefix: "agent.fork",
+      database: bindings.DB,
+      appId: sourceAgent.appId,
+      selection: {
+        model: manifest.runtime.model,
+        provider: manifest.runtime.provider,
+        runtimeId: manifest.runtime.id,
+      },
+    })),
+  );
+
+  const [skillResolution, mcpResolution] = await Promise.all([
+    resolvePackageSkills({
+      allowSourceSkillIds: true,
+      database: bindings.DB,
+      issues,
+      manifest,
+      appId: sourceAgent.appId,
+      summary,
+      viewerId: viewer.id,
+    }),
+    resolveForkMcpServers({
+      issues,
+      manifest,
+      summary,
+    }),
+  ]);
+  summary.boundSkillCount += sourceStoredConfig.packageSkills.length;
+  const resolution = createResolutionReport(issues, summary);
+
+  const agent = await createDraftAgent(bindings.DB, {
+    agentName: `${sourceAgent.name} Copy`,
+    builtInTools: sourceStoredConfig.builtInTools,
+    description: sourceAgent.description,
+    environmentId: sourceAgent.environmentId,
+    kind: forkKind,
+    model: sourceAgent.model,
+    ownerId: viewer.id,
+    packageMcpServers: mcpResolution.packageMcpServers,
+    packageResolution: createPackageResolutionState("fork", resolution),
+    packageSkills: sourceStoredConfig.packageSkills,
+    prompt: sourceAgent.prompt,
+    provider: sourceAgent.provider,
+    providerOptions: sourceStoredConfig.providerOptions,
+    appId: sourceAgent.appId,
+    runtimeId: sourceAgent.runtimeId,
+    skillIds: skillResolution.skillIds,
+  });
+
+  await bindDraftAgentMcpServers(bindings.DB, agent.id, mcpResolution.serverIds);
+
+  return {
+    agent: await toAgentModel(bindings.DB, viewer, agent),
+    resolution,
+  };
+}

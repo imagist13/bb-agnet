@@ -1,0 +1,64 @@
+services:
+  # mosoo API 服务
+  mosoo-api:
+    build:
+      context: ../mosoo
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - DATABASE_URL=sqlite:///data/mosoo.db
+      - R2_ENDPOINT=http://minio:9000
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+      - BUCKYBALL_ROOT=/workspace/buckyball
+      - NIX_SKIP_BINARY_CACHE=0
+      - BBDEV_HTTP_PORT=5100
+    volumes:
+      - ./data:/data
+      - buckyball-workspace:/workspace/buckyball
+      - nix-store:/nix/store:ro
+    depends_on:
+      - minio
+    networks:
+      - mosoo-net
+
+  # MinIO 对象存储
+  minio:
+    image: minio/minio:latest
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      - MINIO_ROOT_USER=minioadmin
+      - MINIO_ROOT_PASSWORD=minioadmin
+    volumes:
+      - minio-data:/data
+    command: server /data --console-address ":9001"
+    networks:
+      - mosoo-net
+
+  # 可选：预构建 buckyball 环境
+  buckyball-builder:
+    build:
+      context: ../buckyball
+      dockerfile: Dockerfile.nix
+    volumes:
+      - buckyball-workspace:/workspace/buckyball
+    networks:
+      - mosoo-net
+
+volumes:
+  buckyball-workspace:
+  minio-data:
+  nix-store:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: /nix/store
+
+networks:
+  mosoo-net:
+    driver: bridge

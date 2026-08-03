@@ -1,0 +1,121 @@
+# Kubernetes 部署配置
+# 位置: deploy/kubernetes/buckyball-runtime.yaml
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mosoo-buckyball
+  namespace: mosoo
+  labels:
+    app: mosoo
+    component: buckyball
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: mosoo
+      component: buckyball
+  template:
+    metadata:
+      labels:
+        app: mosoo
+        component: buckyball
+    spec:
+      containers:
+        - name: mosoo-api
+          image: mosoo/api:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: mosoo-secrets
+                  key: database-url
+            - name: R2_ENDPOINT
+              valueFrom:
+                configMapKeyRef:
+                  name: mosoo-config
+                  key: r2-endpoint
+            - name: BUCKYBALL_ROOT
+              value: "/workspace/buckyball"
+            - name: NIX_SKIP_BINARY_CACHE
+              value: "0"
+            - name: BBDEV_HTTP_PORT
+              value: "5100"
+          resources:
+            requests:
+              memory: "2Gi"
+              cpu: "1000m"
+            limits:
+              memory: "4Gi"
+              cpu: "2000m"
+          volumeMounts:
+            - name: buckyball-workspace
+              mountPath: /workspace/buckyball
+            - name: nix-store
+              mountPath: /nix/store
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 10
+
+      volumes:
+        - name: buckyball-workspace
+          persistentVolumeClaim:
+            claimName: buckyball-workspace-pvc
+        - name: nix-store
+          persistentVolumeClaim:
+            claimName: nix-store-pvc
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mosoo-buckyball-svc
+  namespace: mosoo
+spec:
+  selector:
+    app: mosoo
+    component: buckyball
+  ports:
+    - port: 80
+      targetPort: 3000
+  type: ClusterIP
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: buckyball-workspace-pvc
+  namespace: mosoo
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 100Gi
+  storageClassName: nfs
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nix-store-pvc
+  namespace: mosoo
+spec:
+  accessModes:
+    - ReadOnlyMany
+  resources:
+    requests:
+      storage: 50Gi
+  storageClassName: nfs

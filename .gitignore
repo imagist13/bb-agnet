@@ -1,0 +1,15 @@
+node_modules
+.tmp
+.wrangler
+.dev.vars
+.env
+.envrc
+.local/
+dist
+.DS_Store
+playwright-report
+test-results
+tools/dead-code/logs/
+
+# Coding-agent task ledgers are local working state, not repository artifacts.
+progress.md
